@@ -2,7 +2,7 @@
   "$schema": "https://dl.viam.dev/module.schema.json",
   "module_id": "erh:viam-mcp-server",
   "visibility": "public",
-  "url": "",
+  "url": "https://github.com/erh/viam-mcp-server/",
   "description": "Modular generic service: mcp-server",
   "applications": null,
   "markdown_link": "README.md",
