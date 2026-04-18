@@ -98,6 +98,9 @@ func NewMcpServer(ctx context.Context, deps resource.Dependencies, name resource
 		Version: "0.1.0",
 	}, nil)
 	s.registerTools(mcpSrv)
+	for n, r := range components {
+		registerComponentTools(mcpSrv, n, r)
+	}
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return mcpSrv
@@ -127,12 +130,12 @@ func lookupByShortName(deps resource.Dependencies, shortName string) (resource.R
 }
 
 type listComponentsOutput struct {
-	Components []string `json:"components" jsonschema:"description=Names of components this server can control"`
+	Components []string `json:"components" jsonschema:"Names of components this server can control"`
 }
 
 type doCommandInput struct {
-	Component string                 `json:"component" jsonschema:"description=Name of the configured component"`
-	Command   map[string]interface{} `json:"command" jsonschema:"description=Command payload passed to the component's DoCommand"`
+	Component string                 `json:"component" jsonschema:"Name of the configured component"`
+	Command   map[string]interface{} `json:"command" jsonschema:"Command payload passed to the component's DoCommand"`
 }
 
 type doCommandOutput struct {

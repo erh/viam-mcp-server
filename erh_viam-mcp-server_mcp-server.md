@@ -1,47 +1,69 @@
 # Model erh:viam-mcp-server:mcp-server
 
-Provide a description of the model and any relevant information.
+Runs an MCP (Model Context Protocol) server as a Viam generic service. Clients connect over streamable HTTP and can invoke tools to enumerate and `DoCommand` the components listed in the service config.
+
+The MCP server starts when the service is constructed and stops when the service is closed or reconfigured.
 
 ## Configuration
-The following attribute template can be used to configure this model:
 
 ```json
 {
-"attribute_1": <float>,
-"attribute_2": <string>
+  "components": ["<component-name>", "..."],
+  "address": ":8765"
 }
 ```
 
 ### Attributes
 
-The following attributes are available for this model:
-
-| Name          | Type   | Inclusion | Description                |
-|---------------|--------|-----------|----------------------------|
-| `attribute_1` | float  | Required  | Description of attribute 1 |
-| `attribute_2` | string | Optional  | Description of attribute 2 |
+| Name         | Type     | Inclusion | Description                                                                                            |
+|--------------|----------|-----------|--------------------------------------------------------------------------------------------------------|
+| `components` | []string | Required  | Short names of components the MCP server is allowed to control. Each becomes a required dependency.   |
+| `address`    | string   | Optional  | Address the MCP HTTP endpoint binds to. Defaults to `:8765`.                                          |
 
 ### Example Configuration
 
 ```json
 {
-  "attribute_1": 1.0,
-  "attribute_2": "foo"
+  "components": ["motor1", "sensor1"],
+  "address": ":8765"
 }
 ```
 
-## DoCommand
+## MCP Tools
 
-If your model implements DoCommand, provide an example payload of each command that is supported and the arguments that can be used. If your model does not implement DoCommand, remove this section.
+The server registers a generic pair plus one tool per typed method on each
+configured component. Per-component tool names are prefixed with the
+component's name and double underscores: `<component>__<method_snake_case>`.
 
-### Example DoCommand
+### Generic tools
 
-```json
-{
-  "command_name": {
-    "arg1": "foo",
-    "arg2": 1
-  }
-}
-```
+- `list_components` — lists configured component names.
+- `do_command` — sends a `DoCommand` payload to a configured component.
 
+### Per-component tools
+
+The server inspects each configured component and registers tools for the
+methods it supports. Names below are the suffix; prepend `<component>__`.
+
+- Any `Sensor` (sensor, movementsensor, powersensor, etc.): `readings`.
+- Any `Actuator` (motor, base, arm, gantry, gripper, servo, etc.): `stop`, `is_moving`.
+- `motor`: `set_power`, `go_for`, `go_to`, `set_rpm`, `reset_zero_position`, `position`, `properties`, `is_powered`.
+- `arm`: `end_position`, `move_to_position`, `move_to_joint_positions`, `joint_positions`.
+- `base`: `move_straight`, `spin`, `set_power`, `set_velocity`, `properties`.
+- `board`: `gpio_get`, `gpio_set`, `gpio_pwm`, `gpio_set_pwm`, `gpio_pwm_freq`, `gpio_set_pwm_freq`, `analog_read`, `analog_write`, `digital_interrupt_value`.
+- `button`: `push`.
+- `camera`: `properties`. Image and point cloud retrieval are not exposed —
+  they return large binary payloads that most MCP clients can't consume.
+- `encoder`: `position`, `reset_position`, `properties`.
+- `gantry`: `position`, `move_to_position`, `lengths`, `home`.
+- `gripper`: `open`, `grab`, `is_holding_something`.
+- `input`: `controls`, `events`. `TriggerEvent` is not exposed.
+- `movementsensor`: `position`, `linear_velocity`, `angular_velocity`, `linear_acceleration`, `compass_heading`, `orientation`, `properties`, `accuracy`.
+- `posetracker`: `poses`.
+- `powersensor`: `voltage`, `current`, `power`.
+- `servo`: `move`, `position`.
+- `switch`: `set_position`, `get_position`, `get_number_of_positions`.
+
+Tool input/output schemas are derived from the Go method signatures (with
+`extra map[string]interface{}` arguments dropped). Use `list_components` and
+your MCP client's tool-listing facility to see the exact schemas at runtime.
