@@ -2,10 +2,20 @@ package viammcpserver
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.viam.com/rdk/logging"
@@ -33,11 +43,26 @@ type Config struct {
 
 	// Address the MCP server listens on. Defaults to ":8765".
 	Address string `json:"address,omitempty"`
+
+	// TLSCertFile is the path to a PEM-encoded certificate. When set together
+	// with TLSKeyFile the server serves HTTPS.
+	TLSCertFile string `json:"tls_cert_file,omitempty"`
+
+	// TLSKeyFile is the path to the PEM-encoded private key matching TLSCertFile.
+	TLSKeyFile string `json:"tls_key_file,omitempty"`
+
+	// UseSelfSignedCerts makes the server generate an in-memory self-signed
+	// certificate at startup and serve HTTPS with it. Ignored when
+	// TLSCertFile / TLSKeyFile are set.
+	UseSelfSignedCerts bool `json:"use_self_signed_certs,omitempty"`
 }
 
 func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	if len(cfg.Components) == 0 {
 		return nil, nil, fmt.Errorf("%s: 'components' must list at least one component", path)
+	}
+	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
+		return nil, nil, fmt.Errorf("%s: 'tls_cert_file' and 'tls_key_file' must both be set or both empty", path)
 	}
 	return cfg.Components, nil, nil
 }
@@ -108,16 +133,83 @@ func NewMcpServer(ctx context.Context, deps resource.Dependencies, name resource
 
 	s.httpServer = &http.Server{Addr: addr, Handler: handler}
 
+	useFileTLS := conf.TLSCertFile != "" && conf.TLSKeyFile != ""
+	certFile, keyFile := conf.TLSCertFile, conf.TLSKeyFile
+
+	useSelfSigned := !useFileTLS && conf.UseSelfSignedCerts
+	if useSelfSigned {
+		cert, err := generateSelfSignedCert()
+		if err != nil {
+			cancelFunc()
+			return nil, fmt.Errorf("generating self-signed cert: %w", err)
+		}
+		s.httpServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
+
+	useTLS := useFileTLS || useSelfSigned
+
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		logger.Infof("mcp server listening on %s", addr)
-		if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		scheme := "http"
+		if useTLS {
+			scheme = "https"
+		}
+		logger.Infof("mcp server listening on %s://%s", scheme, addr)
+		var err error
+		switch {
+		case useFileTLS:
+			err = s.httpServer.ListenAndServeTLS(certFile, keyFile)
+		case useSelfSigned:
+			err = s.httpServer.ListenAndServeTLS("", "")
+		default:
+			err = s.httpServer.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Errorf("mcp server error: %v", err)
 		}
 	}()
 
 	return s, nil
+}
+
+func generateSelfSignedCert() (tls.Certificate, error) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	now := time.Now()
+	tmpl := x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "viam-mcp-server"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
 func lookupByShortName(deps resource.Dependencies, shortName string) (resource.Resource, error) {
